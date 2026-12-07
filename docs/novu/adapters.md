@@ -16,7 +16,14 @@ Set both environment variables in the service and every call goes to the engine:
 
 With both set, the Novu key the caller passes is not used and **no request reaches Novu**:
 triggers, bulk triggers, cancels, subscriber writes and the activity feed all go to the engine.
-With either value missing, the adapters talk to Novu with the caller's key, as before.
+With either value missing, the adapters talk to Novu with the caller's key, as before. Since the
+cutover of 2026-11-30 Novu's production workflows are off, so that fallback sends nothing: a
+service with only one of the two set logs a warning saying so.
+
+Upgrading a service to 0.20.0 is what moves it: with the settings already deployed, the next
+deploy sends everything to the engine (in staging too, where the engine holds deliveries). Going
+back means pinning 0.19.x **and** turning Novu's workflows on again
+(`deploy/cutover-production.sh rollback <stamp>` in the notification-engine repo).
 
 The names are historical: from 2026-11-17 the engine received a copy of every write Novu accepted
 through these same variables (the "mirror", removed in 0.20.0). They were kept so that the
@@ -36,7 +43,13 @@ them missing, the adapters talk to Novu.
 - `Notifier.get_notifications(page)` reads `GET /v1/notifications` from its raw JSON, with the
   SDK's client, server and key. The SDK's typed models would drop each job's `payload` (its model
   has no fields), which the GA "sent" tracker reads for `base_url`, and Novu's feed has jobs
-  without `providerId` that fail strict validation for the whole page. Jobs stay raw dicts. An
-  error status raises `httpx.HTTPStatusError`.
+  without `providerId` that fail strict validation for the whole page. Jobs stay raw dicts. A
+  connection error, timeout, 429 or 5xx is tried again, 3 attempts in all; an error status
+  that is left raises `httpx.HTTPStatusError`.
+- A `transactionId` reused for another workflow is refused with 409, which the SDK retries for
+  up to an hour (Novu did the same). Callers use one id per workflow.
+- The engine's own compatibility tests (`backend/tests/test_compat_novu_sdk.py` in the
+  notification-engine repo) drive it with this SDK version; the fake here answers like Novu.
 - Every adapter of a process shares one `httpx.Client` (the SDK never closes a client it is given,
-  and services build an adapter per injection). A forked process builds its own.
+  and services build an adapter per injection). A forked process builds its own, with a fresh
+  lock.

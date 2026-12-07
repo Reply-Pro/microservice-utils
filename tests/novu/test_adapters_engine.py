@@ -235,8 +235,67 @@ def test_the_feed_tolerates_jobs_without_a_provider(server, no_engine_settings):
     assert page._data[0].jobs[0]["payload"]["base_url"].startswith("https://")
 
 
-def test_a_failed_feed_read_raises(server, engine_settings):
+def test_a_failed_feed_read_raises(server, engine_settings, monkeypatch):
+    monkeypatch.setattr(adapters, "FEED_RETRY_DELAY_S", 0)
     server.status = 500
 
     with pytest.raises(httpx.HTTPStatusError):
         Notifier("novu-key").get_notifications(page=0)
+
+
+def test_a_transient_feed_error_is_retried(server, engine_settings, monkeypatch):
+    monkeypatch.setattr(adapters, "FEED_RETRY_DELAY_S", 0)
+    answers = iter([503, 200])
+    handle = server.handle
+
+    def flaky(request):
+        server.status = next(answers)
+        return handle(request)
+
+    monkeypatch.setattr(adapters, "_novu_transport", lambda: httpx.MockTransport(flaky))
+    monkeypatch.setattr(adapters, "_http_clients", {})
+
+    page = Notifier("novu-key").get_notifications(page=0)
+
+    assert page.page == 0 and len(server.requests) == 2
+
+
+def test_the_feed_gives_up_after_its_attempts(server, engine_settings, monkeypatch):
+    monkeypatch.setattr(adapters, "FEED_RETRY_DELAY_S", 0)
+    server.status = 502
+
+    with pytest.raises(httpx.HTTPStatusError):
+        Notifier("novu-key").get_notifications(page=0)
+    assert len(server.requests) == adapters.FEED_ATTEMPTS
+
+
+def test_a_client_error_on_the_feed_is_not_retried(server, engine_settings):
+    server.status = 401
+
+    with pytest.raises(httpx.HTTPStatusError):
+        Notifier("novu-key").get_notifications(page=0)
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "env", [{"NOVU_MIRROR_URL": ENGINE_URL}, {"NOVU_MIRROR_API_KEY": "engine-key"}]
+)
+def test_half_an_engine_setting_is_warned_about(
+    server, no_engine_settings, monkeypatch, caplog, env
+):
+    """Novu's workflows are off since the cutover: falling back to it sends nothing."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    Notifier("novu-key").send_notification("welcome", ["u1"], {})
+
+    assert hosts(server) == [NOVU_HOST]
+    assert "notification engine" in caplog.text and "half" in caplog.text
+
+
+def test_no_engine_setting_at_all_is_not_warned_about(
+    server, no_engine_settings, caplog
+):
+    Notifier("novu-key").send_notification("welcome", ["u1"], {})
+
+    assert "notification engine" not in caplog.text

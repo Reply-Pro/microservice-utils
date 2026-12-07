@@ -1,6 +1,7 @@
 import logging
 import os
 import threading
+import time
 import typing
 from dataclasses import dataclass
 from uuid import UUID
@@ -17,8 +18,23 @@ logger = logging.getLogger(__name__)
 ENGINE_URL_ENV = "NOVU_MIRROR_URL"
 ENGINE_API_KEY_ENV = "NOVU_MIRROR_API_KEY"
 
+#: The activity feed is read with its own small retry (the SDK's does not apply to it):
+#: a connection error, a timeout, a 429 or a 5xx is tried again, up to FEED_ATTEMPTS.
+FEED_ATTEMPTS = 3
+FEED_RETRY_DELAY_S = 2.0
+
 _http_clients: dict[int, httpx.Client] = {}
 _lock = threading.Lock()
+
+
+def _reset_after_fork() -> None:
+    """A lock held by another thread at fork time would stay held in the child."""
+    global _lock
+    _lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 def _novu_transport() -> typing.Optional[httpx.BaseTransport]:
@@ -42,6 +58,15 @@ def engine_from_settings(
         url = os.environ.get(ENGINE_URL_ENV, "").strip()
         api_key = os.environ.get(ENGINE_API_KEY_ENV, "").strip()
     if not (url and api_key):
+        if url or api_key:
+            # Novu's workflows are off since the cutover (2026-11-30): falling back
+            # to Novu sends nothing, so a half-set engine is worth a loud line.
+            logger.warning(
+                "Only half the notification engine's settings are set (URL %s, "
+                "key %s); talking to Novu instead",
+                "set" if url else "missing",
+                "set" if api_key else "missing",
+            )
         return None
     return url.rstrip("/"), api_key
 
@@ -148,18 +173,29 @@ class Notifier:
         is a model without fields, so ``base_url`` comes back empty; and Novu's feed
         has jobs without ``providerId`` (digest, in-app), which fail strict
         validation for the whole page. So the page is fetched with the SDK's own
-        client, server and key, and parsed leniently. An error status raises
+        client, server and key, and parsed leniently. A connection error, 429 or
+        5xx is tried again (``FEED_ATTEMPTS``); an error status that is left raises
         ``httpx.HTTPStatusError``.
         """
         config = self.api.sdk_configuration
         server_url, _ = config.get_server_details()
-        response = config.client.get(
-            f"{server_url.rstrip('/')}/v1/notifications",
-            params={"page": page},
-            headers={"Authorization": f"ApiKey {self._api_key}"},
-        )
-        response.raise_for_status()
-        return self._build_notification_response(response.json())
+        url = f"{server_url.rstrip('/')}/v1/notifications"
+        headers = {"Authorization": f"ApiKey {self._api_key}"}
+        for attempt in range(1, FEED_ATTEMPTS + 1):
+            last = attempt == FEED_ATTEMPTS
+            try:
+                response = config.client.get(
+                    url, params={"page": page}, headers=headers
+                )
+            except httpx.TransportError:
+                if last:
+                    raise
+            else:
+                transient = response.status_code == 429 or response.status_code >= 500
+                if not transient or last:
+                    response.raise_for_status()
+                    return self._build_notification_response(response.json())
+            time.sleep(FEED_RETRY_DELAY_S * attempt)
 
     @staticmethod
     def _build_notification_response(raw: dict) -> NotificationResponse:
@@ -210,7 +246,7 @@ class Notifier:
 
 class SubscriberManager:
     def __init__(self, api_key, engine_url=None, engine_api_key=None):
-        self.api, self._api_key = _novu_client(api_key, engine_url, engine_api_key)
+        self.api, _ = _novu_client(api_key, engine_url, engine_api_key)
 
     @staticmethod
     def build_collaborator_id(
