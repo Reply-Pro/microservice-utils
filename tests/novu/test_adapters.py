@@ -1,7 +1,4 @@
-from unittest.mock import MagicMock
-
 import pytest
-from novu_py.models import ResponseValidationError
 
 from microservice_utils.novu.adapters import Notifier, SubscriberManager
 
@@ -73,30 +70,6 @@ def _assert_parsed(resp):
 
 def test_build_notification_response_tolerates_missing_provider_id():
     _assert_parsed(Notifier._build_notification_response(_raw_page()))
-
-
-def test_get_notifications_falls_back_on_response_validation_error():
-    notifier = Notifier.__new__(Notifier)  # bypass Novu() construction
-    notifier.api = MagicMock()
-    raw_response = MagicMock()
-    raw_response.json.return_value = _raw_page()
-    notifier.api.notifications.list.side_effect = ResponseValidationError(
-        "validation failed", raw_response, Exception("providerId Field required")
-    )
-
-    _assert_parsed(notifier.get_notifications(page=0))
-
-
-def test_get_notifications_success_path_normalizes_wrapper():
-    notifier = Notifier.__new__(Notifier)
-    notifier.api = MagicMock()
-    dto = MagicMock()
-    dto.model_dump.return_value = _raw_page()["data"][0]
-    result = MagicMock(page=0, has_more=False, page_size=10, data=[dto])
-    notifier.api.notifications.list.return_value = MagicMock(result=result)
-
-    _assert_parsed(notifier.get_notifications(page=0))
-    dto.model_dump.assert_called_once_with(by_alias=True)
 
 
 @pytest.mark.parametrize(

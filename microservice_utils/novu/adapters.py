@@ -7,32 +7,30 @@ from uuid import UUID
 
 import httpx
 from novu_py import Novu, TriggerEventRequestDto, BulkTriggerEventDto
-from novu_py.models import ResponseValidationError
-
-from microservice_utils.novu.mirror import NovuMirror
 
 logger = logging.getLogger(__name__)
 
-#: Copy every write Novu accepts to this Novu-compatible endpoint (see ``mirror.py``).
-#: Both must be set; without them nothing changes.
-MIRROR_URL_ENV = "NOVU_MIRROR_URL"
-MIRROR_API_KEY_ENV = "NOVU_MIRROR_API_KEY"
+#: Reply Pro's notification engine, which speaks Novu's API. With both set, every
+#: call the adapters make goes to the engine with the engine's key, and none reaches
+#: Novu. The names are the ones the services already deploy: the engine first
+#: received copies of Novu's traffic through them.
+ENGINE_URL_ENV = "NOVU_MIRROR_URL"
+ENGINE_API_KEY_ENV = "NOVU_MIRROR_API_KEY"
 
-_mirrors: dict[tuple[str, str], NovuMirror] = {}
 _http_clients: dict[int, httpx.Client] = {}
 _lock = threading.Lock()
 
 
 def _novu_transport() -> typing.Optional[httpx.BaseTransport]:
     """None: httpx chooses the transport, as it does for the SDK, proxies included.
-    Tests put a fake Novu here."""
+    Tests put a fake server here."""
     return None
 
 
-def mirror_from_settings(
+def engine_from_settings(
     url: typing.Optional[str] = None, api_key: typing.Optional[str] = None
-) -> typing.Optional[NovuMirror]:
-    """The process's mirror; None when off.
+) -> typing.Optional[tuple[str, str]]:
+    """The engine's (URL, key); None when it is not set.
 
     The URL and the key come together: both from the arguments when either is given,
     else both from the environment. A pair is never mixed, so a URL passed in code
@@ -41,37 +39,38 @@ def mirror_from_settings(
     if url is not None or api_key is not None:
         url, api_key = (url or "").strip(), (api_key or "").strip()
     else:
-        url = os.environ.get(MIRROR_URL_ENV, "").strip()
-        api_key = os.environ.get(MIRROR_API_KEY_ENV, "").strip()
+        url = os.environ.get(ENGINE_URL_ENV, "").strip()
+        api_key = os.environ.get(ENGINE_API_KEY_ENV, "").strip()
     if not (url and api_key):
         return None
+    return url.rstrip("/"), api_key
+
+
+def _http_client() -> httpx.Client:
+    """The process's HTTP client. The SDK never closes a client it is given, and
+    services build an adapter per injection, so they all share this one. Keyed by
+    process: a forked worker builds its own instead of sharing its parent's sockets."""
+    pid = os.getpid()
     with _lock:
-        if (url, api_key) not in _mirrors:
-            _mirrors[(url, api_key)] = NovuMirror(url, api_key)
-        return _mirrors[(url, api_key)]
+        client = _http_clients.get(pid)
+        if client is None:
+            # The client the SDK would build itself.
+            client = httpx.Client(follow_redirects=True, transport=_novu_transport())
+            _http_clients[pid] = client
+        return client
 
 
 def _novu_client(
     api_key: str,
-    mirror_url: typing.Optional[str] = None,
-    mirror_api_key: typing.Optional[str] = None,
-) -> Novu:
-    mirror = mirror_from_settings(mirror_url, mirror_api_key)
-    if mirror is None:
-        return Novu(api_key)
-    # The SDK never closes a client it is given, and services build a Novu client per
-    # injection: every client of the process shares this one.
-    with _lock:
-        client = _http_clients.get(id(mirror))
-        if client is None:
-            # The same client the SDK would build, plus the mirror's response hook.
-            client = httpx.Client(
-                follow_redirects=True,
-                transport=_novu_transport(),
-                event_hooks={"response": [mirror.on_response]},
-            )
-            _http_clients[id(mirror)] = client
-    return Novu(api_key, client=client)
+    engine_url: typing.Optional[str] = None,
+    engine_api_key: typing.Optional[str] = None,
+) -> tuple[Novu, str]:
+    """An SDK client for the engine when it is set, else for Novu; and its key."""
+    engine = engine_from_settings(engine_url, engine_api_key)
+    if engine is None:
+        return Novu(api_key, client=_http_client()), api_key
+    url, key = engine
+    return Novu(key, server_url=url, client=_http_client()), key
 
 
 @dataclass
@@ -119,8 +118,8 @@ class NotificationResponse:
 
 
 class Notifier:
-    def __init__(self, api_key, mirror_url=None, mirror_api_key=None):
-        self.api = _novu_client(api_key, mirror_url, mirror_api_key)
+    def __init__(self, api_key, engine_url=None, engine_api_key=None):
+        self.api, self._api_key = _novu_client(api_key, engine_url, engine_api_key)
 
     def send_notification(
         self,
@@ -143,39 +142,24 @@ class Notifier:
         self.api.trigger_bulk(bulk_trigger_event_dto=dto)
 
     def get_notifications(self, page: int) -> NotificationResponse:
-        """Read a page of the Novu activity feed, tolerant to non-channel jobs.
+        """Read a page of the activity feed from its raw JSON.
 
-        Novu's activity feed includes jobs without a ``providerId`` (in-app /
-        digest / trigger steps), but the SDK's ``ActivityNotificationJobResponseDto``
-        marks ``providerId`` as required, so ``notifications.list()`` raises
-        ``ResponseValidationError`` for the *whole page* when any such job is
-        present — which silently blocked all Novu-sourced "sent" event tracking.
-
-        We parse the response leniently from the raw JSON instead of relying on
-        the strict typed models, so one provider-less job no longer drops the
-        entire page.
+        The SDK's typed models lose what the GA tracker reads: a job's ``payload``
+        is a model without fields, so ``base_url`` comes back empty; and Novu's feed
+        has jobs without ``providerId`` (digest, in-app), which fail strict
+        validation for the whole page. So the page is fetched with the SDK's own
+        client, server and key, and parsed leniently. An error status raises
+        ``httpx.HTTPStatusError``.
         """
-        try:
-            response = self.api.notifications.list(request={"page": page})
-            result = response.result
-            raw = {
-                "page": result.page,
-                "hasMore": result.has_more,
-                "pageSize": result.page_size,
-                # by_alias keeps the camelCase keys, so this matches the raw-body
-                # shape used in the fallback below (one parsing path for both).
-                "data": [dto.model_dump(by_alias=True) for dto in result.data],
-            }
-        except ResponseValidationError as error:
-            logger.warning(
-                "Novu notifications.list failed strict validation (page %s); "
-                "parsing raw response leniently: %s",
-                page,
-                error,
-            )
-            raw = error.raw_response.json()
-
-        return self._build_notification_response(raw)
+        config = self.api.sdk_configuration
+        server_url, _ = config.get_server_details()
+        response = config.client.get(
+            f"{server_url.rstrip('/')}/v1/notifications",
+            params={"page": page},
+            headers={"Authorization": f"ApiKey {self._api_key}"},
+        )
+        response.raise_for_status()
+        return self._build_notification_response(response.json())
 
     @staticmethod
     def _build_notification_response(raw: dict) -> NotificationResponse:
@@ -225,8 +209,8 @@ class Notifier:
 
 
 class SubscriberManager:
-    def __init__(self, api_key, mirror_url=None, mirror_api_key=None):
-        self.api = _novu_client(api_key, mirror_url, mirror_api_key)
+    def __init__(self, api_key, engine_url=None, engine_api_key=None):
+        self.api, self._api_key = _novu_client(api_key, engine_url, engine_api_key)
 
     @staticmethod
     def build_collaborator_id(
