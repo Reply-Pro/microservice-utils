@@ -1,7 +1,6 @@
-"""Stand-ins for Novu and for the mirror's endpoint, shared by the Novu tests."""
+"""A stand-in for Novu, and for the notification engine, which answers the same API."""
 
 import json
-import threading
 
 import httpx
 
@@ -13,6 +12,13 @@ class FakeNovu:
         self.requests: list[httpx.Request] = []
         self.status = 201
         self.transaction_ids = iter(f"novu-tx-{n}" for n in range(1, 100))
+        self.feed = {
+            "data": [],
+            "page": 0,
+            "hasMore": False,
+            "pageSize": 10,
+            "totalCount": 0,
+        }
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -73,34 +79,5 @@ class FakeNovu:
                 200, json={"data": {"acknowledged": True, "status": "deleted"}}
             )
         if path == "/v1/notifications":
-            return httpx.Response(
-                200,
-                json={
-                    "data": [],
-                    "page": 0,
-                    "hasMore": False,
-                    "pageSize": 10,
-                    "totalCount": 0,
-                },
-            )
+            return httpx.Response(200, json=self.feed)
         return httpx.Response(404, json={"message": "not here"})
-
-
-class FakeEngine:
-    """The mirror's destination. Can be told to be slow or down."""
-
-    def __init__(self):
-        self.requests: list[httpx.Request] = []
-        self.hold: threading.Event | None = None
-        self.down = False
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        if self.hold is not None:
-            self.hold.wait(timeout=10)
-        if self.down:
-            raise httpx.ConnectError("engine unreachable")
-        self.requests.append(request)
-        return httpx.Response(201, json={"data": {"acknowledged": True}})
-
-    def bodies(self):
-        return [json.loads(r.content) if r.content else None for r in self.requests]
