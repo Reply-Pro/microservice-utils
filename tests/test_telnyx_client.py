@@ -241,12 +241,12 @@ def test_fetch_detail_records_filters_leg_locally_clamps_page_and_validates_type
 
 def test_fetch_detail_records_paginates_dedupes_by_id_and_handles_empty():
     page1 = {
-        "data": [{"id": "cdr-1", "telnyx_leg_id": "leg-1"}],
+        "data": [{"id": "cdr-1", "telnyx_leg_id": "leg-1", "call_sec": "12"}],
         "meta": {"total_pages": 2},
     }
     page2 = {
         "data": [
-            {"id": "cdr-1"},
+            {"id": "cdr-1", "telnyx_leg_id": "leg-1", "call_sec": 12.0},
             {"id": "cdr-2", "telnyx_leg_id": "leg-2"},
         ],
         "meta": {"total_pages": 2},
@@ -393,3 +393,49 @@ def test_fetch_detail_records_fail_closed_cases():
         missing_meta = client.fetch_detail_records("v3:sess", page_size=2)
     assert missing_meta.complete is False and missing_meta.records == []
     assert missing_meta.error == "inconsistent_pagination"
+
+
+def test_fetch_detail_records_rejects_conflicting_duplicate_id_across_pages():
+    p1 = {
+        "data": [
+            {
+                "id": "cdr-1",
+                "telnyx_leg_id": "leg-1",
+                "answered_at": "2026-12-10T10:00:10Z",
+                "finished_at": "2026-12-10T10:00:40Z",
+            }
+        ],
+        "meta": {"total_pages": 2},
+    }
+    for bad_repeat in (
+        {
+            "id": "cdr-1",
+            "telnyx_leg_id": "leg-1",
+            "answered_at": "2026-12-10T10:00:22Z",
+            "finished_at": "2026-12-10T10:00:40Z",
+        },
+        {
+            "id": "cdr-1",
+            "telnyx_leg_id": "leg-2",
+            "answered_at": "2026-12-10T10:00:10Z",
+            "finished_at": "2026-12-10T10:00:40Z",
+        },
+    ):
+        p2 = {"data": [bad_repeat], "meta": {"total_pages": 2}}
+        with patch(
+            "microservice_utils.telnyx.client.requests.request",
+            side_effect=[_mock_response(p1), _mock_response(p2)],
+        ):
+            res = TelnyxAPIClient("token").fetch_detail_records("v3:sess", page_size=1)
+        assert res.complete is False
+        assert res.error == "conflicting_duplicate_record"
+        assert res.records == []
+
+    p2_same = {"data": [dict(p1["data"][0])], "meta": {"total_pages": 2}}
+    with patch(
+        "microservice_utils.telnyx.client.requests.request",
+        side_effect=[_mock_response(p1), _mock_response(p2_same)],
+    ):
+        ok = TelnyxAPIClient("token").fetch_detail_records("v3:sess", page_size=1)
+    assert ok.complete is True and ok.error is None
+    assert len(ok.records) == 1 and ok.records[0].id == "cdr-1"

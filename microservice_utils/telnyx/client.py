@@ -232,7 +232,9 @@ class TelnyxAPIClient:
         ``sip-trunking``) and must be non-empty. ``page_size`` is capped at 50
         (Telnyx API maximum) and ``max_pages`` at 20. Results fail closed with
         ``complete=False`` on blank session IDs, HTTP/JSON errors, malformed
-        pages/items, or hitting ``max_pages`` before ``total_pages`` completes;
+        pages/items, conflicting repeats of the same CDR ID
+        (``conflicting_duplicate_record``), or hitting ``max_pages`` before
+        ``total_pages`` completes;
         optional ``call_leg_id`` filtering is applied locally after complete
         session enumeration (matching ``record.telnyx_leg_id == call_leg_id`` or
         ``record.id == call_leg_id``) rather than via an unverified API filter.
@@ -256,7 +258,7 @@ class TelnyxAPIClient:
         size = max(1, min(int(page_size), 50))
         limit_pages = max(1, min(int(max_pages), 20))
         records: list[TelnyxDetailRecord] = []
-        seen: set[str] = set()
+        seen: dict[str, TelnyxDetailRecord] = {}
         earlier_total_pages: Optional[int] = None
 
         for page in range(1, limit_pages + 1):
@@ -332,9 +334,24 @@ class TelnyxAPIClient:
                     return TelnyxDetailRecordsResult(
                         records=[], complete=False, error="malformed_response"
                     )
-                if record.id not in seen:
-                    seen.add(record.id)
-                    records.append(record)
+                existing = seen.get(record.id)
+                if existing is not None:
+                    if existing != record:
+                        logger.warning(
+                            "[TELNYX] detail_records conflicting duplicate id=%s "
+                            "on page=%s for telnyx_session_id=%s",
+                            record.id,
+                            page,
+                            session_id,
+                        )
+                        return TelnyxDetailRecordsResult(
+                            records=[],
+                            complete=False,
+                            error="conflicting_duplicate_record",
+                        )
+                    continue
+                seen[record.id] = record
+                records.append(record)
 
             done = (
                 page >= total_pages
