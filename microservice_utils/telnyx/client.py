@@ -234,8 +234,12 @@ class TelnyxAPIClient:
         ``complete=False`` on blank session IDs, HTTP/JSON errors, malformed
         pages/items, or hitting ``max_pages`` before ``total_pages`` completes;
         optional ``call_leg_id`` filtering is applied locally after complete
-        session enumeration rather than via an unverified API query filter.
-        Offset pagination without provider sort means callers (4B-svc) must still
+        session enumeration (matching ``record.telnyx_leg_id == call_leg_id`` or
+        ``record.id == call_leg_id``) rather than via an unverified API filter.
+        The additive ``telnyx_leg_id``, ``answered_at``, ``record_type``, and
+        ``status`` fields on ``TelnyxDetailRecord`` are not emitted by
+        ``to_attributes()``, which stays unchanged for legacy callers. Offset
+        pagination without provider sort means callers (4B-svc) must still
         handle eventual consistency and retries.
         """
         if not isinstance(record_type, str) or not record_type.strip():
@@ -253,6 +257,7 @@ class TelnyxAPIClient:
         limit_pages = max(1, min(int(max_pages), 20))
         records: list[TelnyxDetailRecord] = []
         seen: set[str] = set()
+        earlier_total_pages: Optional[int] = None
 
         for page in range(1, limit_pages + 1):
             params: dict[str, Any] = {
@@ -285,7 +290,25 @@ class TelnyxAPIClient:
                 return TelnyxDetailRecordsResult(
                     records=[], complete=False, error="malformed_response"
                 )
+            meta = payload.get("meta")
+            total_pages = (
+                _to_int(meta.get("total_pages")) if isinstance(meta, dict) else None
+            )
             if not items:
+                if (
+                    earlier_total_pages is not None and earlier_total_pages >= page
+                ) or (total_pages is not None and total_pages > page):
+                    logger.warning(
+                        "[TELNYX] detail_records empty page=%s contradicted "
+                        "total_pages (%s/%s) for telnyx_session_id=%s",
+                        page,
+                        earlier_total_pages,
+                        total_pages,
+                        session_id,
+                    )
+                    return TelnyxDetailRecordsResult(
+                        records=[], complete=False, error="inconsistent_pagination"
+                    )
                 break
 
             for item in items:
@@ -313,10 +336,6 @@ class TelnyxAPIClient:
                     seen.add(record.id)
                     records.append(record)
 
-            meta = payload.get("meta")
-            total_pages = (
-                _to_int(meta.get("total_pages")) if isinstance(meta, dict) else None
-            )
             done = (
                 page >= total_pages
                 if total_pages is not None and total_pages > 0
@@ -334,6 +353,8 @@ class TelnyxAPIClient:
                 return TelnyxDetailRecordsResult(
                     records=[], complete=False, error="max_pages_reached"
                 )
+            if total_pages is not None and total_pages > 0:
+                earlier_total_pages = total_pages
 
         if leg_id:
             records = [

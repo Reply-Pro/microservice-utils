@@ -263,17 +263,20 @@ def test_fetch_detail_records_paginates_dedupes_by_id_and_handles_empty():
     assert [r.id for r in res.records] == ["cdr-1", "cdr-2"]
     assert mock_request.call_count == 2
 
-    empty = {"data": [], "meta": {"total_pages": 0}}
-    with patch(
-        "microservice_utils.telnyx.client.requests.request",
-        return_value=_mock_response(empty),
+    for empty in (
+        {"data": [], "meta": {"total_pages": 0}},
+        {"data": [], "meta": {"total_pages": 1}},
     ):
-        res_empty = TelnyxAPIClient("token").fetch_detail_records("v3:sess")
-    assert (
-        res_empty.complete is True
-        and res_empty.records == []
-        and res_empty.error is None
-    )
+        with patch(
+            "microservice_utils.telnyx.client.requests.request",
+            return_value=_mock_response(empty),
+        ):
+            res_empty = TelnyxAPIClient("token").fetch_detail_records("v3:sess")
+        assert (
+            res_empty.complete is True
+            and res_empty.records == []
+            and res_empty.error is None
+        )
 
 
 def test_fetch_detail_records_fail_closed_cases():
@@ -340,3 +343,22 @@ def test_fetch_detail_records_fail_closed_cases():
     assert capped.complete is False and capped.records == []
     assert capped.error == "max_pages_reached"
     assert mock_request.call_count == 2
+
+    with patch(
+        "microservice_utils.telnyx.client.requests.request",
+        side_effect=[
+            _mock_response(p1),
+            _mock_response({"data": [], "meta": {"total_pages": 2}}),
+        ],
+    ):
+        empty_mid = client.fetch_detail_records("v3:sess", page_size=1)
+    assert empty_mid.complete is False and empty_mid.records == []
+    assert empty_mid.error == "inconsistent_pagination"
+
+    with patch(
+        "microservice_utils.telnyx.client.requests.request",
+        return_value=_mock_response({"data": [], "meta": {"total_pages": 2}}),
+    ):
+        empty_p1 = client.fetch_detail_records("v3:sess", page_size=1)
+    assert empty_p1.complete is False and empty_p1.records == []
+    assert empty_p1.error == "inconsistent_pagination"
