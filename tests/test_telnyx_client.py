@@ -362,3 +362,34 @@ def test_fetch_detail_records_fail_closed_cases():
         empty_p1 = client.fetch_detail_records("v3:sess", page_size=1)
     assert empty_p1.complete is False and empty_p1.records == []
     assert empty_p1.error == "inconsistent_pagination"
+
+    p1_three = {
+        "data": [{"id": "cdr-1", "telnyx_leg_id": "leg-1"}],
+        "meta": {"total_pages": 3},
+    }
+    with patch(
+        "microservice_utils.telnyx.client.requests.request",
+        side_effect=[
+            _mock_response(p1_three),
+            _mock_response(
+                {
+                    "data": [{"id": "cdr-2", "telnyx_leg_id": "leg-2"}],
+                    "meta": {"total_pages": 2},
+                }
+            ),
+        ],
+    ):
+        shrunk = client.fetch_detail_records("v3:sess", page_size=1)
+    assert shrunk.complete is False and shrunk.records == []
+    assert shrunk.error == "inconsistent_pagination"
+
+    with patch(
+        "microservice_utils.telnyx.client.requests.request",
+        side_effect=[
+            _mock_response(p1_three),
+            _mock_response({"data": [{"id": "cdr-2", "telnyx_leg_id": "leg-2"}]}),
+        ],
+    ):
+        missing_meta = client.fetch_detail_records("v3:sess", page_size=2)
+    assert missing_meta.complete is False and missing_meta.records == []
+    assert missing_meta.error == "inconsistent_pagination"

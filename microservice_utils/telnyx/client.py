@@ -342,6 +342,19 @@ class TelnyxAPIClient:
                 else len(items) < size
             )
             if done:
+                if earlier_total_pages is not None and page < earlier_total_pages:
+                    logger.warning(
+                        "[TELNYX] detail_records page=%s terminated early before "
+                        "earlier_total_pages=%s (total_pages=%s) for "
+                        "telnyx_session_id=%s",
+                        page,
+                        earlier_total_pages,
+                        total_pages,
+                        session_id,
+                    )
+                    return TelnyxDetailRecordsResult(
+                        records=[], complete=False, error="inconsistent_pagination"
+                    )
                 break
             if page == limit_pages:
                 logger.warning(
@@ -354,7 +367,7 @@ class TelnyxAPIClient:
                     records=[], complete=False, error="max_pages_reached"
                 )
             if total_pages is not None and total_pages > 0:
-                earlier_total_pages = total_pages
+                earlier_total_pages = max(earlier_total_pages or 0, total_pages)
 
         if leg_id:
             records = [
