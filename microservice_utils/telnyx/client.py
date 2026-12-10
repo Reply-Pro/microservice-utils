@@ -57,6 +57,12 @@ class TelnyxDetailRecord:
     call_session_id: Optional[str]
     started_at: Optional[str]
     finished_at: Optional[str]
+    call_leg_id: Optional[str] = None
+    answered_at: Optional[str] = None
+    record_type: Optional[str] = None
+    cli: Optional[str] = None
+    cld: Optional[str] = None
+    status: Optional[str] = None
 
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "TelnyxDetailRecord":
@@ -67,9 +73,17 @@ class TelnyxDetailRecord:
             rate=_to_float(payload.get("rate")),
             cost=_to_float(payload.get("cost")),
             currency=payload.get("currency"),
-            call_session_id=payload.get("telnyx_session_id"),
+            call_session_id=(
+                payload.get("telnyx_session_id") or payload.get("call_session_id")
+            ),
             started_at=payload.get("started_at"),
             finished_at=payload.get("finished_at"),
+            call_leg_id=payload.get("telnyx_leg_id") or payload.get("call_leg_id"),
+            answered_at=payload.get("answered_at"),
+            record_type=payload.get("record_type"),
+            cli=payload.get("cli") or payload.get("from"),
+            cld=payload.get("cld") or payload.get("to"),
+            status=payload.get("status"),
         )
 
     def to_attributes(self) -> dict[str, Any]:
@@ -198,6 +212,88 @@ class TelnyxAPIClient:
             return None
 
         return record
+
+    def fetch_detail_records(
+        self,
+        call_session_id: str,
+        *,
+        call_leg_id: Optional[str] = None,
+        record_type: Optional[str] = "sip-trunking",
+        page_size: int = 50,
+        max_pages: int = 5,
+    ) -> list[TelnyxDetailRecord]:
+        session_id = str(call_session_id or "").strip()
+        if not session_id:
+            return []
+
+        leg_id = str(call_leg_id).strip() if call_leg_id else ""
+        size = max(1, min(int(page_size), 250))
+        limit_pages = max(1, min(int(max_pages), 20))
+        records: list[TelnyxDetailRecord] = []
+        seen: set[tuple[str, Optional[str]]] = set()
+
+        for page in range(1, limit_pages + 1):
+            params: dict[str, Any] = {
+                "filter[telnyx_session_id]": session_id,
+                "page[size]": size,
+                "page[number]": page,
+            }
+            if record_type:
+                params["filter[record_type]"] = record_type
+            if leg_id:
+                params["filter[telnyx_leg_id]"] = leg_id
+
+            payload = self._request("GET", "/detail_records", params)
+            if not isinstance(payload, dict):
+                if page > 1:
+                    logger.warning(
+                        "[TELNYX] detail_records pagination failed on page=%s "
+                        "for telnyx_session_id=%s",
+                        page,
+                        session_id,
+                    )
+                return []
+
+            items = payload.get("data")
+            if not isinstance(items, list) or not items:
+                break
+
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                record = TelnyxDetailRecord.from_api(item)
+                if not record.id:
+                    logger.warning(
+                        "[TELNYX] detail_records response missing id for "
+                        "telnyx_session_id=%s",
+                        session_id,
+                    )
+                    continue
+                key = (record.id, record.call_leg_id)
+                if key not in seen:
+                    seen.add(key)
+                    records.append(record)
+
+            meta = payload.get("meta")
+            total_pages = (
+                _to_int(meta.get("total_pages")) if isinstance(meta, dict) else None
+            )
+            done = (
+                page >= total_pages
+                if total_pages is not None and total_pages > 0
+                else len(items) < size
+            )
+            if done:
+                break
+            if page == limit_pages:
+                logger.warning(
+                    "[TELNYX] detail_records reached max_pages=%s for "
+                    "telnyx_session_id=%s",
+                    limit_pages,
+                    session_id,
+                )
+
+        return records
 
     def fetch_recording(
         self,
