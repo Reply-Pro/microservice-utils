@@ -57,11 +57,9 @@ class TelnyxDetailRecord:
     call_session_id: Optional[str]
     started_at: Optional[str]
     finished_at: Optional[str]
-    call_leg_id: Optional[str] = None
+    telnyx_leg_id: Optional[str] = None
     answered_at: Optional[str] = None
     record_type: Optional[str] = None
-    cli: Optional[str] = None
-    cld: Optional[str] = None
     status: Optional[str] = None
 
     @classmethod
@@ -73,16 +71,12 @@ class TelnyxDetailRecord:
             rate=_to_float(payload.get("rate")),
             cost=_to_float(payload.get("cost")),
             currency=payload.get("currency"),
-            call_session_id=(
-                payload.get("telnyx_session_id") or payload.get("call_session_id")
-            ),
+            call_session_id=payload.get("telnyx_session_id"),
             started_at=payload.get("started_at"),
             finished_at=payload.get("finished_at"),
-            call_leg_id=payload.get("telnyx_leg_id") or payload.get("call_leg_id"),
+            telnyx_leg_id=payload.get("telnyx_leg_id") or payload.get("call_leg_id"),
             answered_at=payload.get("answered_at"),
             record_type=payload.get("record_type"),
-            cli=payload.get("cli") or payload.get("from"),
-            cld=payload.get("cld") or payload.get("to"),
             status=payload.get("status"),
         )
 
@@ -103,6 +97,15 @@ class TelnyxDetailRecord:
         if self.cost is not None:
             data["cost"] = self.cost
         return data
+
+
+@dataclass(frozen=True)
+class TelnyxDetailRecordsResult:
+    """Bounded enumeration outcome for /detail_records so callers fail closed."""
+
+    records: list[TelnyxDetailRecord]
+    complete: bool
+    error: Optional[str] = None
 
 
 def _extract_download_url(download_urls: dict[str, Any]) -> Optional[str]:
@@ -218,33 +221,50 @@ class TelnyxAPIClient:
         call_session_id: str,
         *,
         call_leg_id: Optional[str] = None,
-        record_type: Optional[str] = "sip-trunking",
+        record_type: str = "sip-trunking",
         page_size: int = 50,
         max_pages: int = 5,
-    ) -> list[TelnyxDetailRecord]:
+    ) -> TelnyxDetailRecordsResult:
+        """
+        Fetch all Telnyx detail records for ``call_session_id`` across bounded pages.
+
+        ``record_type`` is required by Telnyx ``/v2/detail_records`` (default
+        ``sip-trunking``) and must be non-empty. ``page_size`` is capped at 50
+        (Telnyx API maximum) and ``max_pages`` at 20. Results fail closed with
+        ``complete=False`` on blank session IDs, HTTP/JSON errors, malformed
+        pages/items, or hitting ``max_pages`` before ``total_pages`` completes;
+        optional ``call_leg_id`` filtering is applied locally after complete
+        session enumeration rather than via an unverified API query filter.
+        Offset pagination without provider sort means callers (4B-svc) must still
+        handle eventual consistency and retries.
+        """
+        if not isinstance(record_type, str) or not record_type.strip():
+            raise ValueError("record_type must be a non-empty string.")
+        req_record_type = record_type.strip()
+
         session_id = str(call_session_id or "").strip()
         if not session_id:
-            return []
+            return TelnyxDetailRecordsResult(
+                records=[], complete=False, error="invalid_session_id"
+            )
 
         leg_id = str(call_leg_id).strip() if call_leg_id else ""
-        size = max(1, min(int(page_size), 250))
+        size = max(1, min(int(page_size), 50))
         limit_pages = max(1, min(int(max_pages), 20))
         records: list[TelnyxDetailRecord] = []
-        seen: set[tuple[str, Optional[str]]] = set()
+        seen: set[str] = set()
 
         for page in range(1, limit_pages + 1):
             params: dict[str, Any] = {
                 "filter[telnyx_session_id]": session_id,
+                "filter[record_type]": req_record_type,
                 "page[size]": size,
                 "page[number]": page,
             }
-            if record_type:
-                params["filter[record_type]"] = record_type
-            if leg_id:
-                params["filter[telnyx_leg_id]"] = leg_id
 
             payload = self._request("GET", "/detail_records", params)
             if not isinstance(payload, dict):
+                err = "request_failed" if page == 1 else "page_request_failed"
                 if page > 1:
                     logger.warning(
                         "[TELNYX] detail_records pagination failed on page=%s "
@@ -252,15 +272,33 @@ class TelnyxAPIClient:
                         page,
                         session_id,
                     )
-                return []
+                return TelnyxDetailRecordsResult(records=[], complete=False, error=err)
 
             items = payload.get("data")
-            if not isinstance(items, list) or not items:
+            if not isinstance(items, list):
+                logger.warning(
+                    "[TELNYX] detail_records malformed data on page=%s "
+                    "for telnyx_session_id=%s",
+                    page,
+                    session_id,
+                )
+                return TelnyxDetailRecordsResult(
+                    records=[], complete=False, error="malformed_response"
+                )
+            if not items:
                 break
 
             for item in items:
                 if not isinstance(item, dict):
-                    continue
+                    logger.warning(
+                        "[TELNYX] detail_records non-dict item on page=%s "
+                        "for telnyx_session_id=%s",
+                        page,
+                        session_id,
+                    )
+                    return TelnyxDetailRecordsResult(
+                        records=[], complete=False, error="malformed_response"
+                    )
                 record = TelnyxDetailRecord.from_api(item)
                 if not record.id:
                     logger.warning(
@@ -268,10 +306,11 @@ class TelnyxAPIClient:
                         "telnyx_session_id=%s",
                         session_id,
                     )
-                    continue
-                key = (record.id, record.call_leg_id)
-                if key not in seen:
-                    seen.add(key)
+                    return TelnyxDetailRecordsResult(
+                        records=[], complete=False, error="malformed_response"
+                    )
+                if record.id not in seen:
+                    seen.add(record.id)
                     records.append(record)
 
             meta = payload.get("meta")
@@ -292,8 +331,15 @@ class TelnyxAPIClient:
                     limit_pages,
                     session_id,
                 )
+                return TelnyxDetailRecordsResult(
+                    records=[], complete=False, error="max_pages_reached"
+                )
 
-        return records
+        if leg_id:
+            records = [
+                r for r in records if r.telnyx_leg_id == leg_id or r.id == leg_id
+            ]
+        return TelnyxDetailRecordsResult(records=records, complete=True, error=None)
 
     def fetch_recording(
         self,
