@@ -3,7 +3,6 @@ import os
 import pickle
 import signal
 import threading
-import time
 from unittest import mock
 
 import pytest
@@ -107,17 +106,41 @@ def _in_child(check):
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
 
 
+def _gate_build_lock(publisher, count):
+    """Return an Event set once `count` threads have entered the build lock."""
+    entered = 0
+    entered_lock = threading.Lock()
+    all_entered = threading.Event()
+    real_lock = publisher._client_build_lock()
+
+    class _CountingLock:
+        def __enter__(self):
+            nonlocal entered
+            with entered_lock:
+                entered += 1
+                if entered == count:
+                    all_entered.set()
+            return real_lock.__enter__()
+
+        def __exit__(self, *args):
+            return real_lock.__exit__(*args)
+
+    publisher._build_lock = _CountingLock()
+    return all_entered
+
+
 def test_threads_publishing_first_at_once_share_one_client():
     """The client is built on the first publish. Threads that all find it
     missing used to build one each and drop all but one."""
+    publisher = Publisher("test-project")
+    all_entered = _gate_build_lock(publisher, 5)
     built = []
 
     def slow_client(*args, **kwargs):
-        time.sleep(0.05)
+        assert all_entered.wait(timeout=5)
         built.append(object())
         return built[-1]
 
-    publisher = Publisher("test-project")
     with mock.patch(PUBLISHER_PATCH_TARGET, side_effect=slow_client):
         returned, raised = _in_threads([publisher._get_client] * 5)
 
@@ -146,14 +169,15 @@ def test_publishers_build_their_clients_at_the_same_time():
 def test_threads_waiting_for_a_build_that_fails_fail_with_it():
     """Each used to try its own build once the one before had failed: with a
     metadata server down, the fifth waited five timeouts."""
+    publisher = Publisher("test-project")
+    all_entered = _gate_build_lock(publisher, 5)
     built = []
 
     def slow_failure(*args, **kwargs):
         built.append(None)
-        time.sleep(0.2)
+        assert all_entered.wait(timeout=5)
         raise RuntimeError("no creds")
 
-    publisher = Publisher("test-project")
     with mock.patch(PUBLISHER_PATCH_TARGET, side_effect=slow_failure):
         returned, raised = _in_threads([publisher._get_client] * 5)
 
