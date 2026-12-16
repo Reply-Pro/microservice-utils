@@ -18,6 +18,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "🔎 Test and Lint"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+      pull-requests: read
 
     strategy:
       fail-fast: true
@@ -39,6 +42,8 @@ jobs:
               - 'microservice_utils/**'
               - 'tests/**'
               - 'setup.py'
+              - 'pyproject.toml'
+              - '.flake8'
               - 'test-requirements.txt'
               - 'noxfile.py'
               - '.github/workflows/ci.yml'
@@ -68,6 +73,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "📦 Extra imports"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@v6
@@ -81,6 +89,7 @@ jobs:
             extras:
               - 'microservice_utils/**'
               - 'setup.py'
+              - 'pyproject.toml'
               - 'noxfile.py'
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-nox/**'
@@ -101,6 +110,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "📦 Extra imports (PyTorch)"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@v6
@@ -114,6 +126,7 @@ jobs:
             heavy:
               - 'microservice_utils/pinecone/**'
               - 'setup.py'
+              - 'pyproject.toml'
               - 'noxfile.py'
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-nox/**'
