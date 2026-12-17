@@ -409,3 +409,33 @@ def test_malformed_ids_are_dropped_not_rejected(ids_disabled):
     assert received.correlation_id is None
     assert received.timestamp_ms is None
     assert b"event_id" not in received.to_publishable_json()
+
+
+def test_serialisation_schema_keeps_the_envelope_fields():
+    schema = events.EventEnvelope.model_json_schema(mode="serialization")
+
+    assert {"event_type", "timestamp", "data"} <= set(schema["properties"])
+    assert set(schema["required"]) == {"event_type", "timestamp", "data"}
+
+
+def test_blank_correlation_ids_count_as_none(ids_enabled):
+    with events.correlation_context("corr-ctx"):
+        assert (
+            events.EventEnvelope.create(_payment(), correlation_id="").correlation_id
+            == "corr-ctx"
+        )
+
+    with events.correlation_context(" "):
+        root = events.EventEnvelope.create(_payment(), correlation_id="")
+    assert root.correlation_id is None
+    assert "correlation_id" not in json.loads(root.to_publishable_json())
+
+    received = events.EventEnvelope.from_published_json(
+        root.to_publishable_json().replace(
+            b'"timestamp":', b'"correlation_id":"",' b'"timestamp":', 1
+        )
+    )
+    assert received.correlation_id is None
+
+    with events.correlation_from(received):
+        assert events.get_correlation_id() == root.event_id

@@ -37,6 +37,12 @@ _correlation_id: contextvars.ContextVar[typing.Optional[str]] = contextvars.Cont
 )
 
 
+def _usable_id(value: typing.Any) -> typing.Optional[str]:
+    """value when it is a non-blank string, else None: an empty id is no id at
+    every boundary (create, parse and correlation_from)."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def envelope_ids_enabled() -> bool:
     """Whether EventEnvelope.create writes telemetry ids, read on every call."""
     return os.environ.get(EVENT_ENVELOPE_IDS_ENV, "").strip().lower() in _TRUTHY
@@ -90,9 +96,9 @@ class EventEnvelope(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     @model_serializer(mode="wrap")
-    def _omit_unset_ids(
-        self, handler: SerializerFunctionWrapHandler
-    ) -> typing.Dict[str, typing.Any]:
+    # No return annotation: pydantic would build the serialisation JSON schema
+    # from it and lose the declared fields.
+    def _omit_unset_ids(self, handler: SerializerFunctionWrapHandler):
         serialised = handler(self)
         for field in _OPTIONAL_ID_FIELDS:
             if field in serialised and serialised[field] is None:
@@ -125,7 +131,7 @@ class EventEnvelope(BaseModel):
             data=event,
             event_id=str(uuid.uuid4()),
             correlation_id=(
-                correlation_id if correlation_id is not None else get_correlation_id()
+                _usable_id(correlation_id) or _usable_id(get_correlation_id())
             ),
             timestamp_ms=now_ms,
         )
@@ -174,6 +180,7 @@ class EventEnvelope(BaseModel):
             field: event[field]
             for field, expected in _ID_FIELD_TYPES.items()
             if type(event.get(field)) is expected
+            and (expected is not str or _usable_id(event[field]))
         }
 
         return cls(
@@ -195,7 +202,9 @@ def correlation_from(
     the received envelope's correlation_id, or its event_id when it starts a chain.
     An envelope with neither (one from a publisher without ids) leaves the
     context's correlation id as it was."""
-    correlation_id = envelope.correlation_id or envelope.event_id
+    correlation_id = _usable_id(envelope.correlation_id) or _usable_id(
+        envelope.event_id
+    )
     if correlation_id is None:
         yield get_correlation_id()
         return

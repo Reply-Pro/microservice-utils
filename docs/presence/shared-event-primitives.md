@@ -38,8 +38,10 @@ off, the three fields are not written and the `correlation_id` argument is ignor
 are exactly the format above.
 
 An envelope never serialises these fields as `null`: a field that is not set is left out, so
-reading an old message and publishing it again gives the same bytes. `from_published_json`
-keeps the three fields when they arrive with the right type and drops them otherwise. Releases
+reading an old message and publishing it again does not add them. `from_published_json` keeps
+the three fields when they arrive with the right type and drops them otherwise. An empty or
+blank id counts as no id everywhere: `create` falls back to the context, parsing drops it and
+`correlation_from` skips it. Releases
 up to 0.21.1 drop them silently and still read `event_type`, `timestamp` and `data`, so
 publishers can turn the flag on before every consumer has upgraded.
 
