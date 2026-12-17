@@ -54,7 +54,7 @@
       ],
       "depends_on": [],
       "status": "current",
-      "verified": "2026-10-23"
+      "verified": "2026-12-17"
     },
     {
       "id": "microservice-utils.novu.adapters",
