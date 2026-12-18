@@ -7,25 +7,37 @@ inputs:
   python-version:
     description: The Python version to set up.
     required: true
+  cache-nltk:
+    description: Whether to cache ~/nltk_data for test runs.
+    required: false
+    default: 'false'
 
 runs:
   using: composite
   steps:
-    # No pip cache: it held the PyTorch wheels the heavy extras pull, and
-    # restoring and saving that took longer than the install it spared.
     - name: Set up Python
       uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python-version }}
 
-    # No uv cache either: setup-uv does not prune it by default, so it saved
-    # PyTorch and its CUDA wheels, 2.8 GB per job and ~20s to save, and four
-    # jobs would overflow the repository's 10 GB cache. uv downloads them
-    # again in seconds.
+    # prune-cache drops downloaded pre-built wheels (including large PyTorch/CUDA
+    # wheels) before saving, keeping source builds and resolver metadata small
+    # so all jobs share caching safely well under the 10 GB repo cache budget.
     - name: Set up uv
       uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       with:
-        enable-cache: false
+        enable-cache: true
+        prune-cache: true
+        cache-dependency-glob: |
+          setup.py
+          test-requirements.txt
+
+    - name: Cache NLTK data
+      if: inputs.cache-nltk == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/nltk_data
+        key: ${{ runner.os }}-nltk-data-v1
 
     # Plain nox: its uv backend runs the uv set up above, not a second copy.
     - name: Install nox
