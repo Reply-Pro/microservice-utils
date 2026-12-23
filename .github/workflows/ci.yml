@@ -2,16 +2,25 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
     tags:
       - '**'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   checks:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "🔎 Test and Lint"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+      pull-requests: read
 
     strategy:
       fail-fast: true
@@ -23,31 +32,70 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Check changed paths
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            code:
+              - 'microservice_utils/**'
+              - 'tests/**'
+              - 'setup.py'
+              - 'pyproject.toml'
+              - '.flake8'
+              - 'test-requirements.txt'
+              - 'noxfile.py'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-nox/**'
+
       - name: Set up nox
+        if: github.event_name == 'push' || steps.filter.outputs.code == 'true'
         uses: ./.github/actions/setup-nox
         with:
           python-version: ${{ matrix.path }}
+          cache-nltk: 'true'
 
       # format and lint are pinned to 3.11 in noxfile.py; run them once.
       - name: Check formatting
-        if: matrix.path == '3.11'
+        if: matrix.path == '3.11' && (github.event_name == 'push' || steps.filter.outputs.code == 'true')
         run: nox --non-interactive --default-venv-backend uv -e format -- --check
 
       - name: Run linter
-        if: matrix.path == '3.11'
+        if: matrix.path == '3.11' && (github.event_name == 'push' || steps.filter.outputs.code == 'true')
         run: nox --non-interactive --default-venv-backend uv -e lint
 
       - name: Test
+        if: github.event_name == 'push' || steps.filter.outputs.code == 'true'
         run: nox --non-interactive --default-venv-backend uv --python ${{ matrix.path }} -e test
 
   extras:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "📦 Extra imports"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@v6
 
+      - name: Check changed paths
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            extras:
+              - 'microservice_utils/**'
+              - 'setup.py'
+              - 'pyproject.toml'
+              - 'noxfile.py'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-nox/**'
+
       - name: Set up nox
+        if: github.event_name == 'push' || steps.filter.outputs.extras == 'true'
         uses: ./.github/actions/setup-nox
         with:
           python-version: '3.11'
@@ -55,16 +103,36 @@ jobs:
       # The test job installs every extra into one environment, so it cannot
       # see a missing per-extra dependency. These install one extra at a time.
       - name: Check the base install and the light extras
+        if: github.event_name == 'push' || steps.filter.outputs.extras == 'true'
         run: nox --non-interactive --default-venv-backend uv -e check_base check_extras
 
   extras-heavy:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "📦 Extra imports (PyTorch)"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@v6
 
+      - name: Check changed paths
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            heavy:
+              - 'microservice_utils/pinecone/**'
+              - 'setup.py'
+              - 'pyproject.toml'
+              - 'noxfile.py'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-nox/**'
+
       - name: Set up nox
+        if: github.event_name == 'push' || steps.filter.outputs.heavy == 'true'
         uses: ./.github/actions/setup-nox
         with:
           python-version: '3.11'
@@ -72,6 +140,7 @@ jobs:
       # Split from the extras job because these pull PyTorch, so they are slow
       # and must not hold up the quick checks.
       - name: Check the extras that pull PyTorch
+        if: github.event_name == 'push' || steps.filter.outputs.heavy == 'true'
         run: nox --non-interactive --default-venv-backend uv -e check_extras_heavy
 
   release:
