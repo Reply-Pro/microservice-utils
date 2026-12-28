@@ -22,12 +22,14 @@ runs:
 
     # prune-cache drops downloaded pre-built wheels (including large PyTorch/CUDA
     # wheels) before saving, keeping source builds and resolver metadata small
-    # so all jobs share caching safely well under the 10 GB repo cache budget.
+    # under the 10 GB repo cache budget; cache-suffix isolates each job/Python
+    # matrix entry so parallel jobs do not collide on a single immutable key.
     - name: Set up uv
       uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       with:
         enable-cache: true
         prune-cache: true
+        cache-suffix: ${{ github.job }}-py${{ inputs.python-version }}
         cache-dependency-glob: |
           setup.py
           test-requirements.txt
