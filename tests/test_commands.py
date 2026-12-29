@@ -1,6 +1,8 @@
-from freezegun import freeze_time
+from types import SimpleNamespace
+
 from pydantic import BaseModel
 
+from microservice_utils import commands
 from microservice_utils.commands import Command, CommandEnvelope
 
 
@@ -20,8 +22,8 @@ def test_command_name_is_the_class_name():
     assert command.name == "AddNewAccount"
 
 
-@freeze_time("2023-08-02 19:10+00:00")
-def test_command_envelope_to_publishable_json():
+def test_command_envelope_to_publishable_json(monkeypatch):
+    monkeypatch.setattr(commands, "time", SimpleNamespace(time=lambda: 1691003400.75))
     command = AddNewAccount(
         title="New Pecan Ventures", admin=User(email="random@test.com")
     )
@@ -37,7 +39,6 @@ def test_command_envelope_to_publishable_json():
     assert command.model_dump_json().encode("utf-8") in publishable
 
 
-@freeze_time("2023-08-02 19:10+00:00")
 def test_command_envelope_from_published_json():
     raw_message = b"""
     {"command": "AddNewAccount", "parameters": {"title": "Walnut Marine",

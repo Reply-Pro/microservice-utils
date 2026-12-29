@@ -43,14 +43,16 @@ CI runs every session with `--default-venv-backend uv`, so the environments inst
 [uv](https://docs.astral.sh/uv/) instead of pip. With uv installed, add the same flag locally
 for much faster installs.
 
-`test` installs every extra into one environment, so it cannot tell whether an extra declares
-what its own modules import. `check_base` and `check_extras` close that gap: each installs the
-package with one extra and nothing else, then imports the modules that extra exists for, so an
-extra that under-declares its dependencies fails here instead of on a user's machine. The mapping
-from extra to modules lives in `noxfile.py`, and adding an extra to `setup.py` without listing it
-there fails the check. `check_extras_heavy` is the same check for the extras that pull PyTorch.
-CI runs it on every pull request as well, in a job of its own so that a download that large does
-not hold up the quick checks.
+`nox -e test` runs pytest on Python 3.11 and 3.14. The tests use several extras together.
+They do not import the Pinecone adapter, so the two test environments skip Pinecone,
+sentence-transformers and PyTorch. Use `nox -e dev` for a development environment that
+includes those packages.
+
+Installing several extras together can hide a missing dependency. `check_base` imports
+the core modules with only the base requirements installed. `check_extras` installs each
+lightweight extra in isolation and imports its modules. `check_extras_heavy` does the
+same for Pinecone, including the embedding stack. The mapping lives in `noxfile.py`.
+Adding an extra to `setup.py` without listing it there fails the check.
 
 ## GCP Pub/Sub
 You can subscribe to multiple subscriptions by subsequently calling `subscribe()`. `wait_for_shutdown` will block IO
