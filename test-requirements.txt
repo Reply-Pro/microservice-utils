@@ -1,4 +1,5 @@
--e .[events,gcp_cloud_run,gcp_cloud_tasks,gcp_pubsub,gcp_storage,novu,nltk,openai,pinecone,sentence_transformers]
-freezegun
+-e .[events,gcp_cloud_run,gcp_cloud_tasks,gcp_pubsub,gcp_storage,novu,nltk,openai]
+# The masking tests load NLTK's maximum entropy chunker.
+numpy
 pytest
 pytest-asyncio

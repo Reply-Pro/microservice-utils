@@ -1,9 +1,9 @@
 import json
 from datetime import date
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from freezegun import freeze_time
 from pydantic import BaseModel, ConfigDict, SerializeAsAny
 
 from microservice_utils import events
@@ -59,8 +59,12 @@ def test_event_name_on_an_instance_is_the_class_name():
     )
 
 
-@freeze_time("2022-01-19 19:20+00:00")
-def test_event_envelope():
+@pytest.fixture
+def fixed_event_time(monkeypatch):
+    monkeypatch.setattr(events, "time", SimpleNamespace(time=lambda: 1642620000.250))
+
+
+def test_event_envelope(fixed_event_time):
     """This test verifies that EventEnvelope creates the correct message schema for
     publishing events as messages via Pub/Sub, etc"""
     event = FakeReviewPosted(
@@ -243,8 +247,7 @@ def _payment() -> FakePaymentSubmitted:
 
 
 @pytest.mark.parametrize("value", [None, "", "0", "false", "off", "no"])
-@freeze_time("2022-01-19 19:20:00.250+00:00")
-def test_ids_off_serialises_byte_identically(monkeypatch, value):
+def test_ids_off_serialises_byte_identically(monkeypatch, fixed_event_time, value):
     if value is None:
         monkeypatch.delenv(events.EVENT_ENVELOPE_IDS_ENV, raising=False)
     else:
@@ -266,8 +269,9 @@ def test_ids_off_serialises_byte_identically(monkeypatch, value):
 
 
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
-@freeze_time("2022-01-19 19:20:00.250+00:00")
-def test_ids_on_adds_well_typed_fields(monkeypatch, ids_disabled, value):
+def test_ids_on_adds_well_typed_fields(
+    monkeypatch, ids_disabled, fixed_event_time, value
+):
     monkeypatch.setenv(events.EVENT_ENVELOPE_IDS_ENV, value)
 
     envelope = events.EventEnvelope.create(_payment(), correlation_id="corr-1")

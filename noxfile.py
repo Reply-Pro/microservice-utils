@@ -9,8 +9,8 @@ nox.options.sessions = ["format", "lint", "test"]
 # Every extra in setup.py, mapped to the modules that exist because of it.
 # `check_extras` installs the package with one extra at a time and imports
 # these, so an extra that under-declares its dependencies fails there instead
-# of on a user's machine. The `test` session installs the union of all extras,
-# so it can never catch that.
+# of on a user's machine. Installing several extras together in `test`
+# can hide a missing dependency.
 #
 # An extra with no importable code behind it maps to an empty tuple and is
 # skipped. It still has to be listed: the sessions below refuse to run while
@@ -157,6 +157,9 @@ def _check_extra(session, extra):
 def dev(session):
     """A development virtual environment."""
     _install(session)
+    # Only the Pinecone adapter needs the embedding stack. Its isolated
+    # import is covered by check_extras_heavy.
+    session.install("-e", ".[pinecone,sentence_transformers]")
 
 
 @nox.session(python="3.11", reuse_venv=True)

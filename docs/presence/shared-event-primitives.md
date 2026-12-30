@@ -142,4 +142,6 @@ upgrades the package, so keep it backwards compatible.
 
 - `tests/test_events.py`: event names, envelope creation and parsing, unregistered event types,
   telemetry ids on and off, parsing across old and new releases, correlation propagation.
+  The creation tests fix the clock in the event module at a fractional second to check
+  both the whole-second timestamp and the optional millisecond value.
 - `tests/google_cloud/test_pubsub.py`: subscriber options and shutdown.
