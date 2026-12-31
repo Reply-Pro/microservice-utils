@@ -26,6 +26,7 @@ EXTRA_MODULES = {
     "gcp_cloud_tasks": ("microservice_utils.google_cloud.adapters.cloud_tasks",),
     "gcp_pubsub": ("microservice_utils.google_cloud.adapters.pubsub",),
     "gcp_storage": ("microservice_utils.google_cloud.adapters.cloud_storage",),
+    "jwt": ("microservice_utils.jwt",),
     "mailchimp_transactional": ("microservice_utils.mandrill.adapters",),
     # Nothing under microservice_utils imports nltk; only the dev environment
     # downloads its corpora.
