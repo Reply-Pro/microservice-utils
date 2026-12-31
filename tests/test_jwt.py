@@ -15,6 +15,7 @@ from jwt.exceptions import (
     DecodeError,
     ExpiredSignatureError,
     InvalidAlgorithmError,
+    InvalidAudienceError,
     InvalidKeyError,
     InvalidSignatureError,
     InvalidTokenError,
@@ -407,3 +408,25 @@ def test_verify_access_token_enforces_require_claims_and_expiry():
     )
     with pytest.raises(ExpiredSignatureError):
         verify_access_token(expired, keyset, require_claims=("exp",))
+
+
+def test_verify_access_token_validates_audience():
+    ed_priv, _, ed_jwk = _ed25519_pair("ed-1")
+    keyset = parse_keyset(_jwks(ed_jwk))
+
+    token = jwt.encode(
+        {"sub": "u-1", "token_type": "access", "aud": "api-v1"},
+        ed_priv,
+        algorithm="EdDSA",
+        headers={"kid": "ed-1"},
+    )
+    verified = verify_access_token(token, keyset, audience="api-v1")
+    assert verified.payload["aud"] == "api-v1"
+    assert (
+        verify_access_token(token, keyset, audience=["api-v1", "api-v2"]).kid == "ed-1"
+    )
+
+    with pytest.raises(InvalidAudienceError):
+        verify_access_token(token, keyset, audience="other-api")
+    with pytest.raises(InvalidAudienceError):
+        verify_access_token(token, keyset)
