@@ -64,8 +64,9 @@ def verify_access_token(
     token: str | bytes,
     keyset: typing.Mapping[str, AccessKey],
     *,
-    require_claims: typing.Iterable[str] = (),
+    require_claims: typing.Iterable[str] = ("exp",),
     audience: str | typing.Sequence[str] | None = None,
+    issuer: str | typing.Sequence[str] | None = None,
     leeway: float | timedelta = 0,
 ) -> VerifiedToken:
     """Verify a signed JWT access token against ``keyset`` by ``kid``.
@@ -77,8 +78,9 @@ def verify_access_token(
     3. Pins ``alg`` to ``key.algorithm`` (raising
        ``UnsupportedTokenAlgorithmError`` if the header ``alg`` differs).
     4. Verifies signature and standard claims via ``jwt.decode`` with
-       ``algorithms=[key.algorithm]``, optional ``audience``, and optional
-       ``require_claims``.
+       ``algorithms=[key.algorithm]``, optional ``audience`` and ``issuer``,
+       and ``require_claims`` (defaulting to ``("exp",)``; pass ``()`` to opt
+       out explicitly).
     5. Requires ``payload.get("token_type") == "access"`` (raising
        ``NotAnAccessTokenError`` otherwise).
     """
@@ -106,6 +108,7 @@ def verify_access_token(
         key.public_key,
         algorithms=[key.algorithm],
         audience=audience,
+        issuer=issuer,
         options=options,
         leeway=leeway,
     )

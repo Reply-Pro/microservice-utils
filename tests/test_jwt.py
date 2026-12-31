@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 
+from cryptography.hazmat.backends.openssl.backend import backend as openssl_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
 import jwt
@@ -16,6 +17,7 @@ from jwt.exceptions import (
     ExpiredSignatureError,
     InvalidAlgorithmError,
     InvalidAudienceError,
+    InvalidIssuerError,
     InvalidKeyError,
     InvalidSignatureError,
     InvalidTokenError,
@@ -181,6 +183,24 @@ def test_public_key_from_jwk_enforces_canonical_base64url_and_lengths():
         public_key_from_jwk(dict(jwk, alg="ML-DSA-65"), "ML-DSA-44")
     with pytest.raises(InvalidKeyError):
         public_key_from_jwk(jwk, "RS256")
+
+
+def test_mldsa_unsupported_backend_raises_invalid_key_and_keyset_error(monkeypatch):
+    _, _, jwk = _mldsa_pair("ML-DSA-44", "pq-unsupported")
+    raw_jwks = _jwks(jwk)
+    cached_keyset.cache_clear()
+    monkeypatch.setattr(openssl_backend, "mldsa_supported", lambda: False)
+
+    with pytest.raises(InvalidKeyError, match="not supported"):
+        public_key_from_jwk(jwk, "ML-DSA-44")
+
+    with pytest.raises(KeysetError) as parse_exc:
+        parse_keyset(raw_jwks)
+    assert parse_exc.value.__cause__ is None
+
+    with pytest.raises(KeysetError) as cached_exc:
+        cached_keyset(raw_jwks)
+    assert cached_exc.value.__cause__ is None
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +393,8 @@ def test_verify_access_token_rejects_empty_keyset_missing_kid_and_unknown_kid():
 def test_verify_access_token_rejects_non_access_token_type(token_type):
     ed_priv, _, ed_jwk = _ed25519_pair("ed-1")
     keyset = parse_keyset(_jwks(ed_jwk))
-    payload = {"sub": "u-1"}
+    exp = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+    payload = {"sub": "u-1", "exp": exp}
     if token_type is not None:
         payload["token_type"] = token_type
     token = jwt.encode(payload, ed_priv, algorithm="EdDSA", headers={"kid": "ed-1"})
@@ -392,9 +413,12 @@ def test_verify_access_token_enforces_require_claims_and_expiry():
         algorithm="EdDSA",
         headers={"kid": "ed-1"},
     )
-    assert verify_access_token(no_exp, keyset).payload["sub"] == "u-1"
+    # exp is required by default; callers opt out explicitly with require_claims=().
     with pytest.raises(MissingRequiredClaimError):
-        verify_access_token(no_exp, keyset, require_claims=("exp",))
+        verify_access_token(no_exp, keyset)
+    assert (
+        verify_access_token(no_exp, keyset, require_claims=()).payload["sub"] == "u-1"
+    )
 
     expired = jwt.encode(
         {
@@ -407,15 +431,16 @@ def test_verify_access_token_enforces_require_claims_and_expiry():
         headers={"kid": "ed-1"},
     )
     with pytest.raises(ExpiredSignatureError):
-        verify_access_token(expired, keyset, require_claims=("exp",))
+        verify_access_token(expired, keyset)
 
 
 def test_verify_access_token_validates_audience():
     ed_priv, _, ed_jwk = _ed25519_pair("ed-1")
     keyset = parse_keyset(_jwks(ed_jwk))
+    exp = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
 
     token = jwt.encode(
-        {"sub": "u-1", "token_type": "access", "aud": "api-v1"},
+        {"sub": "u-1", "token_type": "access", "aud": "api-v1", "exp": exp},
         ed_priv,
         algorithm="EdDSA",
         headers={"kid": "ed-1"},
@@ -430,3 +455,27 @@ def test_verify_access_token_validates_audience():
         verify_access_token(token, keyset, audience="other-api")
     with pytest.raises(InvalidAudienceError):
         verify_access_token(token, keyset)
+
+
+def test_verify_access_token_validates_issuer():
+    ed_priv, _, ed_jwk = _ed25519_pair("ed-1")
+    keyset = parse_keyset(_jwks(ed_jwk))
+    exp = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+
+    token = jwt.encode(
+        {"sub": "u-1", "token_type": "access", "iss": "auth.replypro.io", "exp": exp},
+        ed_priv,
+        algorithm="EdDSA",
+        headers={"kid": "ed-1"},
+    )
+    verified = verify_access_token(token, keyset, issuer="auth.replypro.io")
+    assert verified.payload["iss"] == "auth.replypro.io"
+    assert (
+        verify_access_token(
+            token, keyset, issuer=["auth.replypro.io", "legacy.replypro.io"]
+        ).kid
+        == "ed-1"
+    )
+
+    with pytest.raises(InvalidIssuerError):
+        verify_access_token(token, keyset, issuer="other.example.com")

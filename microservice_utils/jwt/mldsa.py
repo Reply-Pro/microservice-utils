@@ -21,7 +21,7 @@ import binascii
 import typing
 
 import jwt
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from jwt.algorithms import Algorithm
 from jwt.exceptions import InvalidKeyError
@@ -82,6 +82,10 @@ def public_key_from_jwk(jwk: typing.Mapping[str, typing.Any], algorithm: str):
         )
     try:
         return parameters.public_class.from_public_bytes(raw)
+    except UnsupportedAlgorithm:
+        raise InvalidKeyError(
+            f"{algorithm} is not supported by this cryptography backend."
+        ) from None
     except ValueError:
         raise InvalidKeyError(f"The key is not a valid {algorithm} key.") from None
 
